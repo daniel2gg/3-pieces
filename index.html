@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Three Pieces — Varian 3-bidak</title>
+  <style>
+    :root{--bg:#0f172a;--card:#0b1220;--accent:#06b6d4;--p1:#ef4444;--p2:#60a5fa}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Arial;background:linear-gradient(180deg,var(--bg),#071024);color:#e6eef8}
+    .wrap{max-width:520px;margin:18px auto;padding:16px}
+    header{display:flex;align-items:center;gap:12px}
+    h1{font-size:18px;margin:0}
+    p.lead{margin:6px 0 12px;color:#cfe9f4;font-size:13px}
+    .board{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:12px;background:rgba(255,255,255,0.03);border-radius:12px}
+    .cell{aspect-ratio:1/1;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(0,0,0,0.08));border-radius:8px;font-size:38px;user-select:none;touch-action:manipulation;border:2px solid rgba(255,255,255,0.12)}
+    .cell.empty{cursor:pointer}
+    .cell.selected{outline:3px solid rgba(6,182,212,0.22)}
+    .info{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-top:12px}
+    .status{font-size:14px}
+    button{background:var(--accent);border:none;color:#042032;padding:8px 12px;border-radius:8px;font-weight:600}
+    .controls{display:flex;gap:8px}
+    .small{font-size:12px;padding:6px 10px;border-radius:8px}
+    .legend{display:flex;gap:8px;align-items:center;margin-top:8px}
+    .dot{width:14px;height:14px;border-radius:50%}
+    .dot.p1{background:var(--p1)}
+    .dot.p2{background:var(--p2)}
+    .note{margin-top:10px;font-size:13px;color:#b9dce6}
+    *{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;user-select:none;-webkit-touch-callout:none}
+    @media (max-width:420px){.wrap{padding:10px;margin:10px}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Game: 3-bidak (varian TicTacToe)</h1>
+    </header>
+    <p class="lead">Masing-masing pemain punya 3 bidak. Fase 1: pasang bergantian. Fase 2: pindah bidak satu langkah bersebelahan. Susun 3 lurus/diagonal untuk menang.</p>
+
+    <div id="board" class="board" aria-label="papan 3x3"></div>
+
+    <div class="info">
+      <div class="status" id="status">Giliran: Pemain 1 (●)</div>
+      <div class="controls">
+        <button id="restart">Mulai Ulang</button>
+        <button id="hint" class="small">Petunjuk</button>
+        <select id="botLevel" class="small" title="Pilih lawan bot">
+          <option value="0">Tanpa Bot</option>
+          <option value="1">Bot Mudah</option>
+          <option value="2" selected>Bot Sedang</option>
+          <option value="3">Bot Sulit</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="legend">
+      <div class="dot p1"></div><div>Player 1</div>
+      <div style="width:12px"></div>
+      <div class="dot p2"></div><div>Player 2 / Bot</div>
+    </div>
+
+    <div class="note">
+      Ketuk kotak untuk memasang. Setelah semua 6 bidak terpasang, ketuk bidak Anda untuk memilih lalu ketuk kotak kosong bersebelahan untuk memindahkan. Ketuk lagi pada bidak yang sama untuk membatalkan (deselect).
+    </div>
+  </div>
+
+<script>
+/* State */
+const boardEl = document.getElementById('board');
+const statusEl = document.getElementById('status');
+const restartBtn = document.getElementById('restart');
+const hintBtn = document.getElementById('hint');
+const botSelect = document.getElementById('botLevel');
+
+let cells = Array(9).fill(0); // 0 empty, 1 player, 2 bot
+let turn = 1;
+let placed = {1:0,2:0};
+let phase = 'placing'; // 'placing' | 'moving'
+let selected = null;
+let gameOver = false;
+
+const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+
+/* Utilities */
+function render(){
+  boardEl.innerHTML = '';
+  cells.forEach((v,i)=>{
+    const el = document.createElement('div');
+    el.className = 'cell ' + (v===0? 'empty':'');
+    if(selected === i) el.classList.add('selected');
+    el.dataset.index = i;
+    if(v===1) el.textContent = '●';
+    if(v===2) el.textContent = '○';
+    el.addEventListener('click', onCellClick);
+    boardEl.appendChild(el);
+  });
+
+  if(gameOver) return;
+  if(phase === 'placing'){
+    statusEl.textContent = `Tahap Penempatan — Giliran: Pemain ${turn} (${turn===1?'●':'○'}) — terpasang P1:${placed[1]} P2:${placed[2]}`;
+  } else {
+    // indikasi jika giliran bot
+    if(turn===2 && botSelect.value !== '0'){
+      statusEl.textContent = `Tahap Pergerakan — Giliran: Bot (${botSelect.options[botSelect.selectedIndex].text})`;
+    } else {
+      statusEl.textContent = `Tahap Pergerakan — Giliran: Pemain ${turn} (${turn===1?'●':'○'})`;
+    }
+  }
+}
+
+/* Helpers */
+function isAdjacent(a,b){
+  const ax=a%3, ay=Math.floor(a/3);
+  const bx=b%3, by=Math.floor(b/3);
+  const dx = Math.abs(ax-bx), dy = Math.abs(ay-by);
+  return Math.max(dx,dy) === 1 || (dx===1 && dy===1) || (dx+dy===1);
+}
+function checkWin(player, boardArr = null){
+  const arr = boardArr || cells;
+  return lines.some(line => line.every(i => arr[i] === player));
+}
+
+/* Input handler */
+function onCellClick(e){
+  if(gameOver) return;
+  const idx = Number(e.currentTarget.dataset.index);
+
+  // Jika sekarang giliran bot, blok input pemain
+  if(turn === 2 && botSelect.value !== '0') return;
+
+  if(phase === 'placing'){
+    if(cells[idx] !== 0) return;
+    cells[idx] = turn;
+    placed[turn]++;
+
+    if(checkWin(turn)){ endGame(turn); render(); return; }
+    if(placed[1] + placed[2] >= 6) phase = 'moving';
+
+    // swap turn
+    turn = 3 - turn;
+    render();
+    // jika sekarang giliran bot, biarkan bot bergerak
+    if(turn === 2 && botSelect.value !== '0') setTimeout(botMove, 250);
+    return;
+  }
+
+  // fase moving
+  if(selected === null){
+    // pilih hanya bidak milik pemain
+    if(cells[idx] === turn){
+      selected = idx;
+      render();
+    }
+    return;
+  } else {
+    // kalau klik lagi pada bidak yang sama => deselect
+    if(idx === selected){
+      selected = null;
+      render();
+      return;
+    }
+    // jika klik bidak milik sendiri lain -> pindah selection
+    if(cells[idx] === turn){
+      selected = idx;
+      render();
+      return;
+    }
+    // jika klik kotak kosong dan adjacent -> pindah
+    if(cells[idx] === 0 && isAdjacent(selected, idx)){
+      // lakukan move
+      cells[idx] = turn;
+      cells[selected] = 0;
+      selected = null;
+
+      if(checkWin(turn)){ endGame(turn); render(); return; }
+
+      // swap turn
+      turn = 3 - turn;
+      render();
+      if(turn === 2 && botSelect.value !== '0') setTimeout(botMove, 250);
+      return;
+    } else {
+      flashMessage('Pindah harus ke kotak kosong yang bersebelahan (maks. 1 langkah).');
+      return;
+    }
+  }
+}
+
+/* small UX */
+function flashMessage(text){
+  const orig = statusEl.textContent;
+  statusEl.textContent = text;
+  setTimeout(()=>{ if(!gameOver) render(); }, 900);
+}
+
+/* end game */
+function endGame(player){
+  gameOver = true;
+  if(player === 1) statusEl.textContent = 'Pemain 1 menang! Selamat.';
+  else statusEl.textContent = 'Bot menang!';
+  // highlight garis
+  const winLine = lines.find(l => l.every(i => cells[i] === player));
+  if(winLine){
+    winLine.forEach(i => {
+      const cell = boardEl.querySelector(`[data-index='${i}']`);
+      if(cell) cell.style.boxShadow = 'inset 0 0 0 3px rgba(6,182,212,0.18)';
+    });
+  }
+}
+
+/* reset */
+function reset(){
+  cells = Array(9).fill(0);
+  turn = 1;
+  placed = {1:0,2:0};
+  phase = 'placing';
+  selected = null;
+  gameOver = false;
+  render();
+  // kalau bot seharusnya first (mis. jika user ingin bot mulai), kita bisa implementasikan, tapi default player mulai
+  if(turn === 2 && botSelect.value !== '0') setTimeout(botMove, 300);
+}
+
+/* Bot core */
+
+function botMove(){
+  if(gameOver) return;
+  const level = parseInt(botSelect.value, 10);
+  if(level === 0) return;
+
+  if(phase === 'placing'){
+    const empty = cells.map((v,i)=>v===0?i:null).filter(x=>x!==null);
+    if(empty.length === 0){
+      // nothing to place
+      turn = 3 - turn;
+      render();
+      return;
+    }
+    let chosen = null;
+    if(level === 1){
+      chosen = empty[Math.floor(Math.random()*empty.length)];
+    } else if(level === 2){
+      // win or block then random
+      chosen = winningOrBlockPlace(2) ?? winningOrBlockPlace(1) ?? preferCenterThenRandom(empty);
+    } else {
+      // hard
+      chosen = winningOrBlockPlace(2) ?? winningOrBlockPlace(1) ?? preferCenterThenCorner(empty) ?? empty[Math.floor(Math.random()*empty.length)];
+    }
+
+    cells[chosen] = 2;
+    placed[2]++;
+
+    if(checkWin(2)){ endGame(2); render(); return; }
+    if(placed[1] + placed[2] >= 6) phase = 'moving';
+    // swap
+    turn = 1;
+    render();
+    return;
+  }
+
+  // moving phase
+  let move = null;
+  if(level === 1){
+    move = randomMove(2);
+  } else if(level === 2){
+    move = winningMove(2) ?? blockingMove(2) ?? randomMove(2);
+  } else {
+    move = winningMove(2) ?? blockingMove(2) ?? strategicMove(2) ?? randomMove(2);
+  }
+
+  if(move){
+    // apply move
+    cells[move.to] = 2;
+    cells[move.from] = 0;
+    if(checkWin(2)){ endGame(2); render(); return; }
+  } else {
+    // no valid move - pass turn
+  }
+  // swap
+  turn = 1;
+  render();
+}
+
+/* Placement helpers */
+function winningOrBlockPlace(player){
+  // cari baris yang punya 2 player dan 1 empty
+  for(let line of lines){
+    const vals = line.map(i => cells[i]);
+    if(vals.filter(v=>v===player).length === 2 && vals.includes(0)){
+      return line[vals.indexOf(0)];
+    }
+  }
+  return null;
+}
+function preferCenterThenRandom(emptyList){
+  if(cells[4] === 0) return 4;
+  return emptyList[Math.floor(Math.random()*emptyList.length)];
+}
+function preferCenterThenCorner(emptyList){
+  if(cells[4] === 0) return 4;
+  const corners = [0,2,6,8].filter(c => cells[c] === 0);
+  if(corners.length > 0) return corners[Math.floor(Math.random()*corners.length)];
+  return null;
+}
+
+/* Moving helpers */
+
+function piecesOf(player){
+  return cells.map((v,i)=>v===player?i:null).filter(x=>x!==null);
+}
+function empties(){
+  return cells.map((v,i)=>v===0?i:null).filter(x=>x!==null);
+}
+
+// returns {from,to} or null
+function randomMove(player){
+  const ps = piecesOf(player);
+  const em = empties();
+  for(let from of ps){
+    const adj = em.filter(to => isAdjacent(from,to));
+    if(adj.length>0) return {from, to: adj[Math.floor(Math.random()*adj.length)]};
+  }
+  return null;
+}
+
+function winningMove(player){
+  const ps = piecesOf(player);
+  const em = empties();
+  for(let from of ps){
+    for(let to of em.filter(t => isAdjacent(from,t))){
+      const temp = [...cells]; temp[to] = player; temp[from] = 0;
+      if(checkWin(player, temp)) return {from, to};
+    }
+  }
+  return null;
+}
+
+function blockingMove(player){
+  // try moves that would block opponent immediate win
+  const opponent = 3 - player;
+  const ps = piecesOf(player);
+  const em = empties();
+  for(let from of ps){
+    for(let to of em.filter(t => isAdjacent(from,t))){
+      const temp = [...cells]; temp[to] = player; temp[from] = 0;
+      // if after this move opponent would have a winning move, we may skip; but we want to block opponent's current immediate win:
+      // check if there exists a move by opponent in next turn to win; if our move prevents that, accept it.
+      // Simpler: detect positions where opponent currently has a winning placement on their next move (i.e., they have a line with 2 and 1 empty)
+      // If opponent currently threatens to win by moving, we try to block by moving into that empty.
+      // Instead, check if our move creates a board where opponent won't have immediate winning move.
+      if(!opponentHasImmediateWinAfter(temp, opponent)) {
+        // Also check if original board opponent had immediate win — then we must block by moving into that empty
+      }
+      // Simpler and reliable: find opponent's immediate winning move targets and try to move into them
+    }
+  }
+  // Implement simpler approach: find opponent immediate winning move spots (targets)
+  const oppTargets = opponentImmediateWinTargets(3-player);
+  if(oppTargets.length === 0) return null;
+  // try to move to any of those targets
+  for(let from of ps){
+    for(let to of em.filter(t => isAdjacent(from,t))){
+      if(oppTargets.includes(to)) return {from, to};
+    }
+  }
+  return null;
+}
+
+function opponentImmediateWinTargets(opponent){
+  const targets = [];
+  for(let line of lines){
+    const vals = line.map(i=>cells[i]);
+    if(vals.filter(v=>v===opponent).length === 2 && vals.includes(0)){
+      const emptyIndex = line[vals.indexOf(0)];
+      if(!targets.includes(emptyIndex)) targets.push(emptyIndex);
+    }
+  }
+  return targets;
+}
+function opponentHasImmediateWinAfter(tempBoard, opponent){
+  return lines.some(line => line.every(i => tempBoard[i] === opponent));
+}
+
+// A stronger strategic move for hard level
+function strategicMove(player){
+  // 1) try make two-threat (move that creates 2 different lines with 2 of bot)
+  const ps = piecesOf(player);
+  const em = empties();
+  for(let from of ps){
+    for(let to of em.filter(t => isAdjacent(from,t))){
+      const temp = [...cells]; temp[to] = player; temp[from] = 0;
+      // count lines where bot has 2 now (threats)
+      const threats = lines.filter(line => line.filter(i => temp[i] === player).length === 2 && line.some(i => temp[i] === 0)).length;
+      if(threats >= 2) return {from, to}; // create fork
+    }
+  }
+  // 2) take center if reachable by moving (prefer a move to center)
+  if(cells[4] === 0){
+    for(let from of ps){
+      if(isAdjacent(from,4)) return {from, to:4};
+    }
+  }
+  // 3) take corner if reachable
+  const corners = [0,2,6,8].filter(c => cells[c] === 0);
+  for(let corner of corners){
+    for(let from of ps){
+      if(isAdjacent(from, corner)) return {from, to: corner};
+    }
+  }
+  return null;
+}
+
+/* Event wiring */
+restartBtn.addEventListener('click', () => {
+  reset();
+});
+hintBtn.addEventListener('click', ()=> {
+  alert('Petunjuk singkat:\n• Pada fase pasang: cegah lawan membuat dua ancaman.\n• Pada fase gerak: pertahankan pusat (4) bila mungkin.\n• Jika memilih bidak lalu berubah pikiran, ketuk bidak yang sama untuk membatalkan (deselect).');
+});
+
+/* init */
+reset();
+render();
+</script>
+</body>
+  </html>
